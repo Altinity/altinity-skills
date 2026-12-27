@@ -918,8 +918,16 @@ for this shape on this tenant — investigate before writing it.
 
 #### Real probe (claim about read_rows, latency, FINAL amplification)
 
-The probe runs on the verification tenant chosen in Phase 2. Use a
-unique comment token so the row in `system.query_log` is recoverable:
+Use the verification tenant chosen in Phase 2. Check
+`SELECT getSetting('log_queries')` once for the probe session.
+If logging is on, use the plain SELECT below. If it is off, append
+`SETTINGS log_queries = 1` only when the connection permits that
+change. A read-only MCP session can reject or ignore the override.
+If logging is unavailable, skip the cost probe, mark the cost claim
+`inferred from schema` and record the reason in the README. The
+relationship probe in 7.5c uses its result directly and needs no log.
+
+Use a unique comment token to find the probe in `system.query_log`.
 
 ```sql
 /* profiler_probe_<table>_<rand_token> */
@@ -927,8 +935,7 @@ SELECT <minimal column list>
 FROM <table> [FINAL]
 WHERE <tenant_filter>
   AND <date_filter>
-LIMIT <small N>
-SETTINGS log_queries = 1;
+LIMIT <small N>;
 ```
 
 Wait briefly (1–2s) for `query_log` flush, then look up the captured
@@ -948,13 +955,6 @@ ORDER BY event_time DESC
 LIMIT 1;
 ```
 
-**MCP profile gotcha**: the MCP tool may run as a service user whose
-profile defaults `log_queries = 0`. The `SETTINGS log_queries = 1`
-override is required; without it the probe runs but no `query_log` row
-is produced. If the lookup returns 0 rows, demote the claim to
-`inferred from schema` and note the cause in the README verification
-log.
-
 Embed the captured numbers next to the claim in the artifact. Example:
 
 > FINAL on `<table>` amplifies reads ~100x on this cluster
@@ -962,8 +962,8 @@ Embed the captured numbers next to the claim in the artifact. Example:
 > `parts=129`, `ranges=739`, `query_id=…`).
 
 If the probe times out, errors, or you can't recover the `query_log`
-row, mark the claim `inferred from schema` and move on. Don't loop
-retries.
+row, mark the claim `inferred from schema` and record the reason in
+the README verification log. Don't loop retries.
 
 ### 7.5c · Relationship verification (cardinality probe, every JOIN claim)
 

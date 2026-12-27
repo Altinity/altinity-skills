@@ -50,7 +50,7 @@ verification mechanics:
 2. **Behavior claims** — this predicate prunes the primary index; FINAL
    on this table amplifies reads ~Nx; this skip index is used; this
    query shape is cheap on the captured tenant. Verified by `EXPLAIN
-   indexes=1` and a representative `SELECT … SETTINGS log_queries=1`
+   indexes=1` and a representative `SELECT`
    followed by a `system.query_log` lookup keyed on a unique comment
    token. Behavior claims include the captured numbers (`read_rows`,
    granule prune ratio, latency) inline. **A behavior claim with no
