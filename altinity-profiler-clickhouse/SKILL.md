@@ -59,11 +59,11 @@ verification mechanics:
 3. **Relationship claims** — table X joins to table Y on key K. Almost
    always inferred on a CH cluster (no real FKs). Profiler verifies (a)
    columns exist on both sides, (b) cardinality on a real tenant slice
-   (`matched`, `distinct_left/right`, `avg_fanout`), and records the
-   probe artifact alongside the claim. **Every relationship claim is
-   marked `[inferred]` regardless of probe outcome** — the probe answers
-   "does this join behave 1:1 on the captured tenant", not "is this an
-   FK". The analyst is told to re-probe on its own tenant slice.
+   (`left_rows`, `matched`, `multi_match_rows`, `avg_fanout`), and records
+   the probe alongside the claim. **Every relationship claim is marked
+   `[inferred]` regardless of probe outcome**. The probe checks whether
+   left rows have multiple matches on this slice. Tell the analyst to
+   re-probe on their own tenant.
 
 Demote, do not hard-fail. If a behavior or relationship claim cannot be
 verified (parser quirk, no representative tenant available, MCP
