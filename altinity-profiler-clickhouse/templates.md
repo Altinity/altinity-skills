@@ -354,22 +354,15 @@ Examples:
 **Inferred relationships** (re-probe before trusting):
 - `<this_fact>.(<key_cols>) ↔ <other>.(<key_cols>)`
   - Captured cardinality on tenant=`<id>` (`<date>`):
-    `matched=<N>`, `distinct_left=<N>`, `distinct_right=<N>`,
-    `avg_fanout=<f>`.
+    `left_rows=<N>`, `matched=<N>`, `multi_match_rows=<N>`,
+    `avg_fanout=<f or NULL>` (right rows per matched left row).
+  - <Report unmatched rows and flag any `multi_match_rows > 0` as a
+    double-counting risk. If nothing matched, state that explicitly.>
   - Probe to re-run on your tenant:
     ```sql
-    SELECT count() AS matched,
-           uniqExact((a.<col1>, a.<col2>))   AS distinct_left,
-           uniqExact((b.<col1>, b.<col2>))   AS distinct_right,
-           count() / greatest(uniqExact((a.<col1>, a.<col2>)), 1) AS avg_fanout
-    FROM <left> a
-    ANY LEFT JOIN <right> b
-      ON a.<col1> = b.<col1>
-     AND a.<col2> = b.<col2>
-    WHERE a.<date_col> >= today() - 7
-      AND a.<tenant_filter>;
+    <Insert the actual Phase 7.5c probe, preserving key conversions
+     and filters. Parameterize the tenant for the analyst.>
     ```
-  - Healthy: `avg_fanout ∈ [0.9, 1.5]`.
 
 **Engine traps on this table** (verified or version-pinned):
 - <e.g. "FINAL inside JOIN: `JOIN <table> u FINAL` is a parser error on
@@ -666,7 +659,7 @@ behavior claims:
 relationship probes:
   <fact_table> ↔ <dim_table>
     by (<lk1>, <lk2>) ↔ (<rk1>, <rk2>)
-    verified  matched=…  fanout=1.0  [inferred — re-probe per tenant]
+    verified  left_rows=…  matched=…  multi_match_rows=0  avg_fanout=1.0  [inferred — re-probe per tenant]
   <fact_table> ↔ <other_fact>
     by (<key>)
     unverified  (probe errored: type mismatch on join col)  [inferred]
@@ -811,7 +804,7 @@ Run through this list before writing:
     explicitly marked `inferred from schema`. No bare assertions.
 13. **Relationships**: every JOIN documented anywhere in the artifact
     is marked `[inferred]` and carries a captured cardinality probe
-    (matched, distinct_left, distinct_right, avg_fanout) OR is marked
+    (left_rows, matched, multi_match_rows, avg_fanout) OR is marked
     `unverified: <reason>`. No JOIN documented as if it were declared.
 14. **No SQL recipes for question classes**. Search `patterns.md` for
     headings like "Pattern: top-N posts" or "Pattern: daily mentions

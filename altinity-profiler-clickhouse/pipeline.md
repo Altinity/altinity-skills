@@ -918,8 +918,16 @@ for this shape on this tenant — investigate before writing it.
 
 #### Real probe (claim about read_rows, latency, FINAL amplification)
 
-The probe runs on the verification tenant chosen in Phase 2. Use a
-unique comment token so the row in `system.query_log` is recoverable:
+Use the verification tenant chosen in Phase 2. Check
+`SELECT getSetting('log_queries')` once for the probe session.
+If logging is on, use the plain SELECT below. If it is off, append
+`SETTINGS log_queries = 1` only when the connection permits that
+change. A read-only MCP session can reject or ignore the override.
+If logging is unavailable, skip the cost probe, mark the cost claim
+`inferred from schema` and record the reason in the README. The
+relationship probe in 7.5c uses its result directly and needs no log.
+
+Use a unique comment token to find the probe in `system.query_log`.
 
 ```sql
 /* profiler_probe_<table>_<rand_token> */
@@ -927,8 +935,7 @@ SELECT <minimal column list>
 FROM <table> [FINAL]
 WHERE <tenant_filter>
   AND <date_filter>
-LIMIT <small N>
-SETTINGS log_queries = 1;
+LIMIT <small N>;
 ```
 
 Wait briefly (1–2s) for `query_log` flush, then look up the captured
@@ -948,13 +955,6 @@ ORDER BY event_time DESC
 LIMIT 1;
 ```
 
-**MCP profile gotcha**: the MCP tool may run as a service user whose
-profile defaults `log_queries = 0`. The `SETTINGS log_queries = 1`
-override is required; without it the probe runs but no `query_log` row
-is produced. If the lookup returns 0 rows, demote the claim to
-`inferred from schema` and note the cause in the README verification
-log.
-
 Embed the captured numbers next to the claim in the artifact. Example:
 
 > FINAL on `<table>` amplifies reads ~100x on this cluster
@@ -962,46 +962,55 @@ Embed the captured numbers next to the claim in the artifact. Example:
 > `parts=129`, `ranges=739`, `query_id=…`).
 
 If the probe times out, errors, or you can't recover the `query_log`
-row, mark the claim `inferred from schema` and move on. Don't loop
-retries.
+row, mark the claim `inferred from schema` and record the reason in
+the README verification log. Don't loop retries.
 
 ### 7.5c · Relationship verification (cardinality probe, every JOIN claim)
 
-For every JOIN you plan to document — declared in DDL or inferred from
-column-name overlap — run the cardinality probe on the verification
-tenant. **Every JOIN claim is marked `[inferred]` regardless of probe
-outcome**: ClickHouse has no real FKs, and the probe answers "does this
-join behave 1:1 on the captured tenant," not "is this an FK."
+For every JOIN claim, check how many right rows match each left row
+on the verification tenant. The probe below assumes an equality JOIN.
+**Keep every JOIN claim `[inferred]`**.
+A sample cannot establish a foreign key or global uniqueness.
+
+Count right rows per key before joining. This preserves multiplicity
+without materializing every matching pair. A raw `ANY LEFT JOIN` hides
+duplicate matches, and dividing by distinct left keys confuses repeated
+facts with duplicate lookup rows.
+
+Use the same key expressions and filters as the proposed JOIN. Scope
+the right side to the tenant when applicable (omit `WHERE <right_filter>`
+for a shared, unfiltered lookup).
 
 ```sql
 /* profiler_card_<left>_<right>_<rand_token> */
 SELECT
-  count()                                AS matched,
-  uniqExact(a.<join_col>)                AS distinct_left,
-  uniqExact(b.<join_col>)                AS distinct_right,
-  count() / greatest(uniqExact(a.<join_col>), 1) AS avg_fanout
+  count() AS left_rows,
+  countIf(b.rhs_rows > 0) AS matched,
+  countIf(b.rhs_rows > 1) AS multi_match_rows,
+  avgOrNullIf(b.rhs_rows, b.rhs_rows > 0) AS avg_fanout
 FROM <left> a
-ANY LEFT JOIN <right> b USING (<join_col>)
+ALL LEFT JOIN
+(
+  SELECT <right_key> AS k, count() AS rhs_rows
+  FROM <right>
+  WHERE <right_filter>
+  GROUP BY <right_key>
+) b ON a.<left_key> = b.k
 WHERE a.<date_col> >= today() - 7
-  AND a.<tenant_filter>
-SETTINGS log_queries = 1;
+  AND a.<tenant_filter>;
 ```
 
-For composite keys (multi-column join), use a tuple:
+For composite keys, replace the JOIN above with this clause. Keep
+the same metrics and left-side filters.
 
 ```sql
-SELECT
-  count()                                      AS matched,
-  uniqExact((a.<col1>, a.<col2>))              AS distinct_left,
-  uniqExact((b.<col1>, b.<col2>))              AS distinct_right,
-  count() / greatest(uniqExact((a.<col1>, a.<col2>)), 1) AS avg_fanout
-FROM <left> a
-ANY LEFT JOIN <right> b
-  ON a.<col1> = b.<col1>
- AND a.<col2> = b.<col2>
-WHERE a.<date_col> >= today() - 7
-  AND a.<tenant_filter>
-SETTINGS log_queries = 1;
+ALL LEFT JOIN
+(
+  SELECT <right_col1> AS k1, <right_col2> AS k2, count() AS rhs_rows
+  FROM <right>
+  WHERE <right_filter>
+  GROUP BY <right_col1>, <right_col2>
+) b ON a.<left_col1> = b.k1 AND a.<left_col2> = b.k2
 ```
 
 **Type coercion on the join key.** Before composing the probe, pull the
@@ -1016,41 +1025,31 @@ WHERE (database, table, name) IN (
 );
 ```
 
-If types differ — most commonly `Nullable(String)` ↔ `String`, or
-`UInt64` ↔ `String` — wrap the side that needs coercion explicitly.
-The probe itself will fail with `ILLEGAL_TYPE_OF_ARGUMENT` or silently
-return `matched=0` if the types are incompatible, and *that* is the
-information the analyst needs in the artifact:
+If types differ, make the conversion explicit in the probe and the
+relationship card. For example, use `ON toString(a.<left_key>) = b.k`
+for a numeric left key stored as a string on the right. If converting
+the right key, group by the converted value so each join key has one
+count.
 
-```sql
--- Example: a.u_authorid is Nullable(String); b.authorsocialid is String.
-ANY LEFT JOIN <right> b
-  ON toString(a.<col1>) = b.<col1>          -- Nullable(String) → String
- AND a.<col2>           = b.<col2>
-```
-
-Document the wrapping form in the relationship card so the analyst
-copies the working shape, not a broken one. The wrap is part of the
-join's identity on this cluster, not an implementation detail.
-
-Health checks:
-- `avg_fanout` ∈ [0.9, 1.5] → clean lookup-style JOIN. Document it.
-- `avg_fanout` > 5 → the join key is weaker than it looks. Investigate
-  whether a composite key is required (e.g. `u_authorid +
-  channelgroupid` on a multi-channel author dim). If composite, redo
-  the probe with the composite key.
-- `matched` near zero → the inferred relationship is wrong. Drop the
-  pattern card.
-- Probe errors out (parser quirk, type mismatch on the join column,
-  column doesn't exist) → existence check should have caught it; if
-  not, drop the relationship.
+Interpret the result:
+- `matched` counts left rows with at least one match. Report coverage
+  against `left_rows`. With no matches, `avg_fanout` is NULL. Check the
+  slice, filters and key. Mark the relationship unverified if there
+  is still no evidence of a match.
+- `multi_match_rows > 0` means an ALL JOIN would multiply those left
+  rows, even if the average over matched rows (`avg_fanout`) rounds to
+  1. Warn about double counting and check for missing key components.
+- With matches and zero `multi_match_rows`, each matched left row found
+  one right row in this slice. Left keys may still repeat.
+- If the probe fails, mark the relationship `unverified: <reason>`.
+  Drop missing identifiers per 7.5a.
 
 Capture and embed the probe result inline in the artifact, e.g.:
 
 > Inferred join: `mentiondetails.(u_authorid, channelgroupid) ↔
 > mstuserinformation_new.(authorsocialid, authorchannelgroupid)`.
-> Probe 2026-04-25 on tenant=<id>: `matched=42,293`,
-> `distinct_left=42,293`, `distinct_right=42,293`, `avg_fanout=1.0`.
+> Probe 2026-04-25 on tenant=<id>: `left_rows=42,293`, `matched=42,293`,
+> `multi_match_rows=0`, `avg_fanout=1.0`.
 > `[inferred]` — re-probe on your tenant before trusting cardinality.
 
 ### 7.5d · Build the verification log
@@ -1063,7 +1062,7 @@ existence: <db>.<table>           verified
 existence: <db>.<table>.<col>     dropped (column does not exist)
 behavior:  <claim text>           verified (read_rows=…, query_id=…)
 behavior:  <claim text>           inferred (no log_queries row captured)
-relationship: <a> ↔ <b>           verified (avg_fanout=1.0; [inferred])
+relationship: <a> ↔ <b>           verified (matched=42,293; multi_match_rows=0; [inferred])
 relationship: <a> ↔ <b>           unverified (probe errored: …)
 ```
 
